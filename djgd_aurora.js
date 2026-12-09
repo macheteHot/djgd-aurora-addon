@@ -6,22 +6,29 @@ export function Type() { return "network"; }
 export function DeviceType() { return "lightingcontroller"; }
 export function Size() { return [1, 1]; }
 export function SubdeviceController() { return true; }
+export function SupportsFanControl() { return true; }
 
 const CHANNELS = 7;
-const LEDS = 60;
-const TOTAL = CHANNELS * LEDS;
+const MAX_LEDS = 256;
+const DEFAULT_LEDS = 60;
 const HOST = "127.0.0.1";
 const PORT = 17780;
 
-let udpSocket = null;
-let controllerRegistered = false;
-let frames = 0;
-let lastLog = 0;
+const NAMES = [];
+for (let c = 1; c <= CHANNELS; c++) NAMES.push(`Channel ${c}`);
+const FAN_NAMES = [];
+for (let f = 1; f <= CHANNELS; f++) FAN_NAMES.push(`Fan${f}`);
 
-const SUBDEVICE_IDS = [];
-for (let c = 1; c <= CHANNELS; c++) {
-  SUBDEVICE_IDS.push(`djgd-aurora_Channel_${c}`);
-}
+let layout = [60, 60, 60, 60, 60, 60, 60];
+let layoutReady = false;
+let serviceSocket = null;
+let io = null;
+let registered = false;
+let startedAt = Date.now();
+let lastQuery = 0;
+let frames = 0;
+let tachTick = 0;
+let lastLog = 0;
 
 function log(message) {
   try {
@@ -31,37 +38,25 @@ function log(message) {
   }
 }
 
-function ensureUdp() {
-  if (udpSocket) return true;
-  try {
-    udpSocket = udp.createSocket();
-    udpSocket.on("connection", function () {
-      // connected
-    });
-    udpSocket.on("error", function (error) {
-      log("udp error: " + error);
-    });
-    udpSocket.connect(HOST, PORT);
-    log("udp connected to " + HOST + ":" + PORT);
-    return true;
-  } catch (error) {
-    udpSocket = null;
-    log("udp connect error: " + error);
-    return false;
-  }
+function clampLeds(value) {
+  const n = Math.round(Number(value) || 0);
+  return Math.max(1, Math.min(MAX_LEDS, n));
 }
 
 function makeController() {
   const zones = [];
-  for (let c = 1; c <= CHANNELS; c++) {
-    zones.push({ name: `Channel ${c}`, type: 1, ledsCount: LEDS });
+  let total = 0;
+  for (let c = 0; c < CHANNELS; c++) {
+    const count = clampLeds(layout[c]);
+    total += count;
+    zones.push({ name: NAMES[c], type: 1, ledsCount: count });
   }
   return {
     id: "djgd-aurora",
     deviceId: "djgd-aurora",
     name: "电竞国度 Aurora",
     vendor: "djgd",
-    description: "7 channel ARGB hub",
+    description: "7 channel ARGB/fan hub",
     version: "0.0.1",
     serial: "",
     location: "",
@@ -71,7 +66,7 @@ function makeController() {
     zones,
     leds: [],
     colors: [],
-    ledCount: TOTAL,
+    ledCount: total,
     zoneCount: CHANNELS,
     icon: "",
     image: "",
@@ -80,7 +75,7 @@ function makeController() {
 }
 
 function registerController() {
-  if (controllerRegistered) return;
+  if (registered) return;
   if (typeof service === "undefined" || !service || typeof service.addController !== "function") {
     log("addController unavailable on global service");
     return;
@@ -91,10 +86,53 @@ function registerController() {
     if (typeof service.announceController === "function") {
       service.announceController(controller);
     }
-    controllerRegistered = true;
-    log("controller registered");
+    registered = true;
+    log("controller registered, layout " + layout.join(","));
   } catch (error) {
     log("controller register error: " + error);
+  }
+}
+
+function onServiceMessage(data) {
+  if (!data || data.length < 1) return;
+  if (data[0] !== 0x90 || data.length < 15) return;
+  const next = [];
+  for (let c = 0; c < CHANNELS; c++) {
+    next.push(clampLeds(data[1 + c * 2] | (data[2 + c * 2] << 8)));
+  }
+  layout = next;
+  layoutReady = true;
+  log("layout from host: " + layout.join(","));
+  registerController();
+}
+
+function ensureServiceSocket() {
+  if (serviceSocket) return true;
+  try {
+    serviceSocket = udp.createSocket();
+    serviceSocket.on("connection", function () {});
+    serviceSocket.on("error", function (error) {
+      log("service udp error: " + error);
+    });
+    serviceSocket.on("message", onServiceMessage);
+    serviceSocket.connect(HOST, PORT);
+    return true;
+  } catch (error) {
+    serviceSocket = null;
+    log("service udp connect error: " + error);
+    return false;
+  }
+}
+
+function queryLayout() {
+  if (!ensureServiceSocket()) return;
+  const now = Date.now();
+  if (now - lastQuery < 500) return;
+  lastQuery = now;
+  try {
+    serviceSocket.send([0x10]);
+  } catch (error) {
+    serviceSocket = null;
   }
 }
 
@@ -114,73 +152,180 @@ export function DiscoveryService() {
   this.pendingControllerRemovals = [];
   this.Initialize = function () {
     log("service init");
+    queryLayout();
     registerController();
   };
-  this.Update = function () {};
+  this.Update = function () {
+    if (!layoutReady) queryLayout();
+    if (!registered) registerController();
+  };
+}
+
+function defaultZones() {
+  const zones = [];
+  for (let c = 0; c < CHANNELS; c++) {
+    zones.push({ name: NAMES[c], ledsCount: DEFAULT_LEDS });
+  }
+  return zones;
+}
+
+function zonesFromController() {
+  try {
+    if (typeof controller !== "undefined" && controller && controller.zones && controller.zones.length === CHANNELS) {
+      return controller.zones;
+    }
+  } catch (error) {
+    // ignore
+  }
+  return defaultZones();
+}
+
+function onIoMessage(data) {
+  if (!data || data.length < 3 || data[0] !== 0x84) return;
+  const present = data[2];
+  for (let f = 0; f < CHANNELS; f++) {
+    if ((present & (1 << f)) === 0) continue;
+    const at = 3 + f * 2;
+    if (at + 1 >= data.length) break;
+    const hz = data[at] | (data[at + 1] << 8);
+    try {
+      device.setRPM(FAN_NAMES[f], hz * 30);
+    } catch (error) {
+      // ignore
+    }
+  }
+}
+
+function ensureIo() {
+  if (io) return true;
+  try {
+    io = udp.createSocket();
+    io.on("connection", function () {});
+    io.on("error", function (error) {
+      log("io udp error: " + error);
+    });
+    io.on("message", onIoMessage);
+    io.connect(HOST, PORT);
+    return true;
+  } catch (error) {
+    io = null;
+    log("io udp connect error: " + error);
+    return false;
+  }
+}
+
+function channelLeds(channel) {
+  let count = 0;
+  if (typeof channel.ledCount === "number") count = channel.ledCount;
+  else if (typeof channel.LedCount === "function") count = channel.LedCount();
+  return clampLeds(count);
+}
+
+function channelColors(name, channel, leds) {
+  try {
+    if (channel.shouldPulseColors && channel.shouldPulseColors()) {
+      return device.createColorArray(device.getChannelPulseColor(name), leds, "Inline", "GRB");
+    }
+  } catch (error) {
+    // ignore
+  }
+  try {
+    return channel.getColors("Inline", "GRB");
+  } catch (error) {
+    return [];
+  }
 }
 
 export function Initialize() {
+  const zones = zonesFromController();
   try {
     device.setName("电竞国度 Aurora");
-    device.setSize([LEDS, 1]);
-    device.SetIsSubdeviceController(true);
-
-    const names = [];
-    const positions = [];
-    for (let i = 0; i < LEDS; i++) {
-      names.push(`LED ${i + 1}`);
-      positions.push([i, 0]);
-    }
-
+    device.setSize([1, 1]);
+    device.SetIsSubdeviceController(false);
     for (let c = 0; c < CHANNELS; c++) {
-      const id = SUBDEVICE_IDS[c];
-      device.createSubdevice(id);
-      device.setSubdeviceName(id, `Channel ${c + 1}`);
-      device.setSubdeviceSize(id, LEDS, 1);
-      device.setSubdeviceLeds(id, names, positions);
+      const count = clampLeds(zones[c] ? zones[c].ledsCount : DEFAULT_LEDS);
+      device.addChannel(NAMES[c], MAX_LEDS, count);
     }
+    for (let f = 0; f < CHANNELS; f++) {
+      device.createFanControl(FAN_NAMES[f]);
+    }
+    device.setFrameRateTarget(60);
   } catch (error) {
-    log("layout error: " + error);
+    log("initialize error: " + error);
   }
-  ensureUdp();
+  ensureIo();
   lastLog = Date.now();
 }
 
 export function Render() {
-  if (!ensureUdp()) return;
+  if (!ensureIo()) return;
 
-  const payload = [0, CHANNELS, LEDS & 0xff, (LEDS >> 8) & 0xff];
   for (let c = 0; c < CHANNELS; c++) {
-    const id = SUBDEVICE_IDS[c];
-    for (let i = 0; i < LEDS; i++) {
-      let color = [0, 0, 0];
-      try {
-        color = device.subdeviceColor(id, i, 0) || color;
-      } catch (error) {
-        color = [0, 0, 0];
-      }
-      payload.push(color[1] & 0xff, color[0] & 0xff, color[2] & 0xff);
+    let channel;
+    try {
+      channel = device.channel(NAMES[c]);
+    } catch (error) {
+      continue;
+    }
+    if (!channel) continue;
+    const leds = channelLeds(channel);
+    if (leds <= 0) continue;
+    const colors = channelColors(NAMES[c], channel, leds);
+    const payload = [0x01, c, 1, leds & 0xff, (leds >> 8) & 0xff];
+    for (let i = 0; i < leds * 3; i++) {
+      payload.push(colors && i < colors.length ? colors[i] & 0xff : 0);
+    }
+    try {
+      io.send(payload);
+    } catch (error) {
+      io = null;
+      return;
     }
   }
 
+  const duties = [];
+  for (let f = 0; f < CHANNELS; f++) {
+    let level = 0;
+    try {
+      level = Math.round(Number(device.getFanlevel(FAN_NAMES[f])) || 0);
+    } catch (error) {
+      level = 0;
+    }
+    duties.push(Math.max(0, Math.min(100, level)) & 0xff);
+  }
   try {
-    udpSocket.send([0x01].concat(payload));
-    frames++;
+    io.send([0x02].concat(duties));
   } catch (error) {
-    udpSocket = null;
+    io = null;
+    return;
   }
 
+  tachTick++;
+  if (tachTick >= 30) {
+    tachTick = 0;
+    try {
+      io.send([0x04]);
+    } catch (error) {
+      io = null;
+    }
+  }
+
+  frames++;
   const now = Date.now();
   if (now - lastLog >= 2000) {
-    log(`addon: ${frames} frames/sent, udp`);
+    log(`addon: ${frames} frames/sent, connected`);
     frames = 0;
     lastLog = now;
   }
 }
 
 export function Shutdown() {
-  if (udpSocket) {
-    try { udpSocket.close(); } catch (error) { /* ignore */ }
+  if (io) {
+    try { io.close(); } catch (error) { /* ignore */ }
   }
-  udpSocket = null;
+  if (serviceSocket) {
+    try { serviceSocket.close(); } catch (error) { /* ignore */ }
+  }
+  io = null;
+  serviceSocket = null;
 }
