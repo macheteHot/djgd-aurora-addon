@@ -12,9 +12,12 @@ const LEDS = 60;
 const TOTAL = CHANNELS * LEDS;
 const BROKER_HOST = "127.0.0.1";
 const BROKER_PORT = 17779;
+const RETRY_MS = 2000;
 
 let socket = null;
 let connected = false;
+let controllerRegistered = false;
+let lastAttempt = 0;
 let frames = 0;
 let lastLog = 0;
 
@@ -33,32 +36,9 @@ function brokerFrame(kind, payload) {
   return out;
 }
 
-export function DiscoveryService() {
-  this.IconUrl = "";
-  this.Initialize = function () {
-    log("djgd addon init");
-    try {
-      socket = tcp.createSocket();
-      socket.on("connection", function () {
-        connected = true;
-        log("djgd addon connected to broker");
-      });
-      socket.on("close", function () {
-        connected = false;
-        log("djgd addon broker closed");
-      });
-      socket.on("error", function (error) {
-        connected = false;
-        log("djgd addon broker error: " + error);
-      });
-      socket.on("message", function (data) {
-        log("djgd addon broker reply: " + data);
-      });
-      socket.connect(BROKER_HOST, BROKER_PORT);
-    } catch (error) {
-      log("djgd addon tcp error: " + error);
-    }
-
+function registerController() {
+  if (controllerRegistered) return;
+  try {
     const controller = {
       id: "djgd-aurora",
       deviceId: "djgd-aurora",
@@ -71,8 +51,61 @@ export function DiscoveryService() {
     };
     service.addController(controller);
     service.announceController(controller);
+    controllerRegistered = true;
+    log("controller registered");
+  } catch (error) {
+    log("controller register error: " + error);
+  }
+}
+
+function connect() {
+  if (connected) return;
+  const now = Date.now();
+  if (now - lastAttempt < RETRY_MS) return;
+  lastAttempt = now;
+
+  try {
+    if (socket) {
+      try { socket.close(); } catch (error) { /* ignore */ }
+      socket = null;
+    }
+    socket = tcp.createSocket();
+    socket.on("connection", function () {
+      connected = true;
+      log("broker connected");
+      registerController();
+    });
+    socket.on("close", function () {
+      connected = false;
+      socket = null;
+      log("broker closed");
+    });
+    socket.on("error", function (error) {
+      connected = false;
+      socket = null;
+      log("broker error: " + error);
+    });
+    socket.on("message", function (data) {
+      // Broker replies are not needed for streaming.
+    });
+    socket.connect(BROKER_HOST, BROKER_PORT);
+    log("connecting " + BROKER_HOST + ":" + BROKER_PORT);
+  } catch (error) {
+    connected = false;
+    socket = null;
+    log("connect error: " + error);
+  }
+}
+
+export function DiscoveryService() {
+  this.IconUrl = "";
+  this.Initialize = function () {
+    log("service init");
+    connect();
   };
-  this.Update = function () {};
+  this.Update = function () {
+    connect();
+  };
 }
 
 export function Initialize() {
@@ -89,12 +122,13 @@ export function Initialize() {
     }
     device.setControllableLeds(names, xs, ys);
   } catch (error) {
-    // ignore: layout is best-effort in the first test
+    // ignore
   }
   lastLog = Date.now();
 }
 
 export function Render() {
+  connect();
   if (!connected || !socket) return;
 
   const payload = [0, CHANNELS, LEDS & 0xff, (LEDS >> 8) & 0xff];
@@ -105,7 +139,6 @@ export function Render() {
     } catch (error) {
       color = [0, 0, 0];
     }
-    // GRB for the Aurora strips.
     payload.push(color[1] & 0xff, color[0] & 0xff, color[2] & 0xff);
   }
 
@@ -114,11 +147,12 @@ export function Render() {
     frames++;
   } catch (error) {
     connected = false;
+    socket = null;
   }
 
   const now = Date.now();
   if (now - lastLog >= 2000) {
-    log(`djgd addon: ${frames} frames/sent`);
+    log(`addon: ${frames} frames/sent, connected=${connected}`);
     frames = 0;
     lastLog = now;
   }
@@ -126,11 +160,8 @@ export function Render() {
 
 export function Shutdown() {
   if (socket) {
-    try {
-      socket.close();
-    } catch (error) {
-      // ignore
-    }
+    try { socket.close(); } catch (error) { /* ignore */ }
   }
+  socket = null;
   connected = false;
 }
