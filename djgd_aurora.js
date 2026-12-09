@@ -1,4 +1,4 @@
-import tcp from "@SignalRGB/tcp";
+import udp from "@SignalRGB/udp";
 
 export function Name() { return "电竞国度 Aurora"; }
 export function Publisher() { return "djgd"; }
@@ -10,14 +10,11 @@ export function SubdeviceController() { return true; }
 const CHANNELS = 7;
 const LEDS = 60;
 const TOTAL = CHANNELS * LEDS;
-const BROKER_HOST = "127.0.0.1";
-const BROKER_PORT = 17779;
-const RETRY_MS = 2000;
+const HOST = "127.0.0.1";
+const PORT = 17780;
 
-let socket = null;
-let connected = false;
+let udpSocket = null;
 let controllerRegistered = false;
-let lastAttempt = 0;
 let frames = 0;
 let lastLog = 0;
 
@@ -29,11 +26,18 @@ function log(message) {
   }
 }
 
-function brokerFrame(kind, payload) {
-  const len = payload.length;
-  const out = [kind & 0xff, len & 0xff, (len >> 8) & 0xff];
-  for (let i = 0; i < payload.length; i++) out.push(payload[i] & 0xff);
-  return out;
+function ensureUdp() {
+  if (udpSocket) return true;
+  try {
+    udpSocket = udp.createSocket();
+    udpSocket.connect(HOST, PORT);
+    log("udp connected to " + HOST + ":" + PORT);
+    return true;
+  } catch (error) {
+    udpSocket = null;
+    log("udp connect error: " + error);
+    return false;
+  }
 }
 
 function makeController() {
@@ -80,45 +84,6 @@ function registerController() {
   }
 }
 
-function connect() {
-  if (connected) return;
-  const now = Date.now();
-  if (now - lastAttempt < RETRY_MS) return;
-  lastAttempt = now;
-
-  try {
-    if (socket) {
-      try { socket.close(); } catch (error) { /* ignore */ }
-      socket = null;
-    }
-    socket = tcp.createSocket();
-    socket.on("connection", function () {
-      connected = true;
-      log("broker connected");
-      registerController();
-    });
-    socket.on("close", function () {
-      connected = false;
-      socket = null;
-      log("broker closed");
-    });
-    socket.on("error", function (error) {
-      connected = false;
-      socket = null;
-      log("broker error: " + error);
-    });
-    socket.on("message", function (data) {
-      // Broker replies are not needed for streaming.
-    });
-    socket.connect(BROKER_HOST, BROKER_PORT);
-    log("connecting " + BROKER_HOST + ":" + BROKER_PORT);
-  } catch (error) {
-    connected = false;
-    socket = null;
-    log("connect error: " + error);
-  }
-}
-
 export function DiscoveryService() {
   this.IconUrl = "";
   this.status = "电竞国度 Aurora";
@@ -135,11 +100,9 @@ export function DiscoveryService() {
   this.pendingControllerRemovals = [];
   this.Initialize = function () {
     log("service init");
-    connect();
+    registerController();
   };
-  this.Update = function () {
-    connect();
-  };
+  this.Update = function () {};
 }
 
 export function Initialize() {
@@ -158,12 +121,12 @@ export function Initialize() {
   } catch (error) {
     // ignore
   }
+  ensureUdp();
   lastLog = Date.now();
 }
 
 export function Render() {
-  connect();
-  if (!connected || !socket) return;
+  if (!ensureUdp()) return;
 
   const payload = [0, CHANNELS, LEDS & 0xff, (LEDS >> 8) & 0xff];
   for (let i = 0; i < TOTAL; i++) {
@@ -177,25 +140,23 @@ export function Render() {
   }
 
   try {
-    socket.send(brokerFrame(0x01, payload));
+    udpSocket.send([0x01].concat(payload));
     frames++;
   } catch (error) {
-    connected = false;
-    socket = null;
+    udpSocket = null;
   }
 
   const now = Date.now();
   if (now - lastLog >= 2000) {
-    log(`addon: ${frames} frames/sent, connected=${connected}`);
+    log(`addon: ${frames} frames/sent, udp`);
     frames = 0;
     lastLog = now;
   }
 }
 
 export function Shutdown() {
-  if (socket) {
-    try { socket.close(); } catch (error) { /* ignore */ }
+  if (udpSocket) {
+    try { udpSocket.close(); } catch (error) { /* ignore */ }
   }
-  socket = null;
-  connected = false;
+  udpSocket = null;
 }
