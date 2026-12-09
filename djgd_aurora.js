@@ -22,6 +22,7 @@ let lastAttempt = 0;
 let frames = 0;
 let lastLog = 0;
 let beaconSocket = null;
+let serviceRef = null;
 
 function beacon(tag) {
   try {
@@ -52,6 +53,11 @@ function brokerFrame(kind, payload) {
 
 function registerController() {
   if (controllerRegistered) return;
+  const svc = serviceRef || (typeof service !== "undefined" ? service : null);
+  if (!svc) {
+    log("service not ready for controller registration");
+    return;
+  }
   try {
     const controller = {
       id: "djgd-aurora",
@@ -63,9 +69,10 @@ function registerController() {
       ledCount: TOTAL,
       updateWithValue: function () {},
     };
-    service.addController(controller);
-    service.announceController(controller);
+    svc.addController(controller);
+    svc.announceController(controller);
     controllerRegistered = true;
+    beacon(5);
     log("controller registered");
   } catch (error) {
     log("controller register error: " + error);
@@ -114,8 +121,38 @@ function connect() {
   }
 }
 
+// Top-level probe: proves the addon module runs and whether raw TCP can reach
+// the broker, independently of the DiscoveryService lifecycle.
+try {
+  beacon(9);
+  const probe = tcp.createSocket();
+  probe.on("connection", function () {
+    beacon(10);
+    try { probe.close(); } catch (error) { /* ignore */ }
+  });
+  probe.on("error", function () {
+    beacon(11);
+  });
+  probe.connect("127.0.0.1", BROKER_PORT);
+} catch (error) {
+  beacon(12);
+}
+
 export function DiscoveryService() {
+  serviceRef = this;
   this.IconUrl = "";
+  this.status = "电竞国度 Aurora";
+  this.availableDevices = [];
+  this.selectedDevices = [];
+  this.controllers = [];
+  this.deviceCatalogJson = "[]";
+  this.uiStateRevision = 0;
+  this.busy = false;
+  this.refreshId = 0;
+  this.needsScan = true;
+  this.lastAutoAttemptAt = 0;
+  this.controllersDirty = true;
+  this.pendingControllerRemovals = [];
   this.Initialize = function () {
     beacon(1);
     log("service init");
