@@ -1,5 +1,5 @@
-import { tcp } from "@SignalRGB/tcp";
-import { udp } from "@SignalRGB/udp";
+import tcp from "@SignalRGB/tcp";
+import udp from "@SignalRGB/udp";
 
 export function Name() { return "电竞国度 Aurora"; }
 export function Publisher() { return "djgd"; }
