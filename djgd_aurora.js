@@ -23,6 +23,7 @@ let frames = 0;
 let lastLog = 0;
 let beaconSocket = null;
 let serviceRef = null;
+let lastRenderBeacon = 0;
 
 function beacon(tag) {
   try {
@@ -35,6 +36,20 @@ function beacon(tag) {
     } catch (error) {
       beaconSocket.write(data, "127.0.0.1", 17889);
     }
+  } catch (error) {
+    // ignore
+  }
+}
+
+function tcpBeacon(tag) {
+  try {
+    const s = tcp.createSocket();
+    s.on("connection", function () {
+      try { s.send([0x44, tag & 0xff]); } catch (error) { /* ignore */ }
+      try { s.close(); } catch (error) { /* ignore */ }
+    });
+    s.on("error", function () { /* ignore */ });
+    s.connect("127.0.0.1", 17890);
   } catch (error) {
     // ignore
   }
@@ -77,6 +92,7 @@ function registerController() {
     svc.announceController(controller);
     controllerRegistered = true;
     beacon(5);
+    tcpBeacon(6);
     log("controller registered");
   } catch (error) {
     log("controller register error: " + error);
@@ -201,6 +217,11 @@ export function Initialize() {
 }
 
 export function Render() {
+  const nowBeacon = Date.now();
+  if (nowBeacon - lastRenderBeacon >= 1000) {
+    lastRenderBeacon = nowBeacon;
+    tcpBeacon(7);
+  }
   connect();
   if (!connected || !socket) return;
 
