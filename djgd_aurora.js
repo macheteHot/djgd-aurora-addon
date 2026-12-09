@@ -4,7 +4,7 @@ export function Name() { return "电竞国度 Aurora"; }
 export function Publisher() { return "djgd"; }
 export function Type() { return "network"; }
 export function DeviceType() { return "lightingcontroller"; }
-export function Size() { return [7, 1]; }
+export function Size() { return [TOTAL, 1]; }
 export function SubdeviceController() { return true; }
 
 const CHANNELS = 7;
