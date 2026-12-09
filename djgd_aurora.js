@@ -1,4 +1,5 @@
 import { tcp } from "@SignalRGB/tcp";
+import { udp } from "@SignalRGB/udp";
 
 export function Name() { return "电竞国度 Aurora"; }
 export function Publisher() { return "djgd"; }
@@ -20,6 +21,19 @@ let controllerRegistered = false;
 let lastAttempt = 0;
 let frames = 0;
 let lastLog = 0;
+let beaconSocket = null;
+
+function beacon(tag) {
+  try {
+    if (!beaconSocket) {
+      beaconSocket = udp.createSocket();
+      beaconSocket.connect("127.0.0.1", 17889);
+    }
+    beaconSocket.send([0x44, tag & 0xff]);
+  } catch (error) {
+    // ignore
+  }
+}
 
 function log(message) {
   try {
@@ -72,6 +86,7 @@ function connect() {
     socket = tcp.createSocket();
     socket.on("connection", function () {
       connected = true;
+      beacon(2);
       log("broker connected");
       registerController();
     });
@@ -83,6 +98,7 @@ function connect() {
     socket.on("error", function (error) {
       connected = false;
       socket = null;
+      beacon(3);
       log("broker error: " + error);
     });
     socket.on("message", function (data) {
@@ -93,6 +109,7 @@ function connect() {
   } catch (error) {
     connected = false;
     socket = null;
+    beacon(4);
     log("connect error: " + error);
   }
 }
@@ -100,6 +117,7 @@ function connect() {
 export function DiscoveryService() {
   this.IconUrl = "";
   this.Initialize = function () {
+    beacon(1);
     log("service init");
     connect();
   };
