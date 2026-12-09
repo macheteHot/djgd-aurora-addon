@@ -180,8 +180,14 @@ function zonesFromController() {
   return defaultZones();
 }
 
+let lastTachLog = 0;
 function onIoMessage(data) {
   if (!data || data.length < 3 || data[0] !== 0x84) return;
+  const now = Date.now();
+  if (now - lastTachLog >= 1000) {
+    lastTachLog = now;
+    log("tach reply: " + data.join(","));
+  }
   const present = data[2];
   for (let f = 0; f < CHANNELS; f++) {
     if ((present & (1 << f)) === 0) continue;
