@@ -111,15 +111,32 @@ function registerController() {
   }
 }
 
+function bytesToText(bytes) {
+  if (!bytes) return null;
+  if (typeof bytes === "string") return bytes;
+  let out = "";
+  const length = bytes.length;
+  if (typeof length !== "number") return null;
+  for (let i = 0; i < length; i++) {
+    const code = bytes[i] & 0xff;
+    if (code === 0) break;
+    out += String.fromCharCode(code);
+  }
+  return out;
+}
+
 function parseMessage(value) {
   try {
     let text = null;
-    if (typeof value === "string") text = value;
-    else if (value && typeof value.response === "string") text = value.response;
-    else if (value && typeof value.toString === "function" && value.toString !== Object.prototype.toString) {
-      text = value.toString();
+    if (typeof value === "string") {
+      text = value;
+    } else if (value && typeof value === "object") {
+      if (typeof value.response === "string") text = value.response;
+      else if (value.data !== undefined) text = bytesToText(value.data);
+      else if (value.buffer !== undefined) text = bytesToText(value.buffer);
+      else if (typeof value.toString === "function") text = bytesToText(value);
     }
-    if (typeof text !== "string") return null;
+    if (typeof text !== "string" || text.length === 0) return null;
     return JSON.parse(text);
   } catch (error) {
     return null;
@@ -142,7 +159,8 @@ function onMessage(value) {
     if (seenMessages <= 3) {
       let preview = "?";
       try {
-        preview = String(value && typeof value === "object" ? value.response : value).slice(0, 80);
+        const raw = typeof value === "object" && value ? (value.data || value.buffer || value.response) : value;
+        preview = String(bytesToText(raw) || raw).slice(0, 80);
       } catch (error) {
         preview = "?";
       }
