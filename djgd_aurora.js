@@ -4,7 +4,7 @@ export function Name() { return "电竞国度 Aurora"; }
 export function Publisher() { return "djgd"; }
 export function Type() { return "network"; }
 export function DeviceType() { return "lightingcontroller"; }
-export function Size() { return [TOTAL, 1]; }
+export function Size() { return [1, 1]; }
 export function SubdeviceController() { return true; }
 
 const CHANNELS = 7;
@@ -18,6 +18,11 @@ let controllerRegistered = false;
 let frames = 0;
 let lastLog = 0;
 
+const SUBDEVICE_IDS = [];
+for (let c = 1; c <= CHANNELS; c++) {
+  SUBDEVICE_IDS.push(`djgd-aurora_Channel_${c}`);
+}
+
 function log(message) {
   try {
     if (typeof service !== "undefined" && service.log) service.log(message);
@@ -30,6 +35,12 @@ function ensureUdp() {
   if (udpSocket) return true;
   try {
     udpSocket = udp.createSocket();
+    udpSocket.on("connection", function () {
+      // connected
+    });
+    udpSocket.on("error", function (error) {
+      log("udp error: " + error);
+    });
     udpSocket.connect(HOST, PORT);
     log("udp connected to " + HOST + ":" + PORT);
     return true;
@@ -41,6 +52,10 @@ function ensureUdp() {
 }
 
 function makeController() {
+  const zones = [];
+  for (let c = 1; c <= CHANNELS; c++) {
+    zones.push({ name: `Channel ${c}`, type: 1, ledsCount: LEDS });
+  }
   return {
     id: "djgd-aurora",
     deviceId: "djgd-aurora",
@@ -53,15 +68,14 @@ function makeController() {
     type: 19,
     activeMode: 0,
     modes: [],
-    zones: [{ name: "Aurora", type: 1, ledsCount: TOTAL }],
+    zones,
     leds: [],
     colors: [],
     ledCount: TOTAL,
-    zoneCount: 1,
+    zoneCount: CHANNELS,
     icon: "",
     image: "",
     bridgeDeleted: false,
-    updateWithValue: function () {},
   };
 }
 
@@ -108,18 +122,25 @@ export function DiscoveryService() {
 export function Initialize() {
   try {
     device.setName("电竞国度 Aurora");
-    device.setSize([TOTAL, 1]);
+    device.setSize([LEDS, 1]);
+    device.SetIsSubdeviceController(true);
+
     const names = [];
-    const xs = [];
-    const ys = [];
-    for (let i = 0; i < TOTAL; i++) {
+    const positions = [];
+    for (let i = 0; i < LEDS; i++) {
       names.push(`LED ${i + 1}`);
-      xs.push(i);
-      ys.push(0);
+      positions.push([i, 0]);
     }
-    device.setControllableLeds(names, xs, ys);
+
+    for (let c = 0; c < CHANNELS; c++) {
+      const id = SUBDEVICE_IDS[c];
+      device.createSubdevice(id);
+      device.setSubdeviceName(id, `Channel ${c + 1}`);
+      device.setSubdeviceSize(id, LEDS, 1);
+      device.setSubdeviceLeds(id, names, positions);
+    }
   } catch (error) {
-    // ignore
+    log("layout error: " + error);
   }
   ensureUdp();
   lastLog = Date.now();
@@ -129,14 +150,17 @@ export function Render() {
   if (!ensureUdp()) return;
 
   const payload = [0, CHANNELS, LEDS & 0xff, (LEDS >> 8) & 0xff];
-  for (let i = 0; i < TOTAL; i++) {
-    let color = [0, 0, 0];
-    try {
-      color = device.color(i, 0) || color;
-    } catch (error) {
-      color = [0, 0, 0];
+  for (let c = 0; c < CHANNELS; c++) {
+    const id = SUBDEVICE_IDS[c];
+    for (let i = 0; i < LEDS; i++) {
+      let color = [0, 0, 0];
+      try {
+        color = device.subdeviceColor(id, i, 0) || color;
+      } catch (error) {
+        color = [0, 0, 0];
+      }
+      payload.push(color[1] & 0xff, color[0] & 0xff, color[2] & 0xff);
     }
-    payload.push(color[1] & 0xff, color[0] & 0xff, color[2] & 0xff);
   }
 
   try {
