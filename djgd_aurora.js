@@ -1,5 +1,4 @@
 import tcp from "@SignalRGB/tcp";
-import udp from "@SignalRGB/udp";
 
 export function Name() { return "电竞国度 Aurora"; }
 export function Publisher() { return "djgd"; }
@@ -21,39 +20,6 @@ let controllerRegistered = false;
 let lastAttempt = 0;
 let frames = 0;
 let lastLog = 0;
-let beaconSocket = null;
-let serviceRef = null;
-let lastRenderBeacon = 0;
-
-function beacon(tag) {
-  try {
-    if (!beaconSocket) {
-      beaconSocket = udp.createSocket();
-    }
-    const data = [0x44, tag & 0xff];
-    try {
-      beaconSocket.send(data);
-    } catch (error) {
-      beaconSocket.write(data, "127.0.0.1", 17889);
-    }
-  } catch (error) {
-    // ignore
-  }
-}
-
-function tcpBeacon(tag) {
-  try {
-    const s = tcp.createSocket();
-    s.on("connection", function () {
-      try { s.send([0x44, tag & 0xff]); } catch (error) { /* ignore */ }
-      try { s.close(); } catch (error) { /* ignore */ }
-    });
-    s.on("error", function () { /* ignore */ });
-    s.connect("127.0.0.1", 17890);
-  } catch (error) {
-    // ignore
-  }
-}
 
 function log(message) {
   try {
@@ -70,29 +36,44 @@ function brokerFrame(kind, payload) {
   return out;
 }
 
+function makeController() {
+  return {
+    id: "djgd-aurora",
+    deviceId: "djgd-aurora",
+    name: "电竞国度 Aurora",
+    vendor: "djgd",
+    description: "7 channel ARGB hub",
+    version: "0.0.1",
+    serial: "",
+    location: "",
+    type: 19,
+    activeMode: 0,
+    modes: [],
+    zones: [{ name: "Aurora", type: 1, ledsCount: TOTAL }],
+    leds: [],
+    colors: [],
+    ledCount: TOTAL,
+    zoneCount: 1,
+    icon: "",
+    image: "",
+    bridgeDeleted: false,
+    updateWithValue: function () {},
+  };
+}
+
 function registerController() {
   if (controllerRegistered) return;
-  const svc = serviceRef || (typeof service !== "undefined" ? service : null);
-  if (!svc) {
-    log("service not ready for controller registration");
+  if (typeof service === "undefined" || !service || typeof service.addController !== "function") {
+    log("addController unavailable on global service");
     return;
   }
   try {
-    const controller = {
-      id: "djgd-aurora",
-      deviceId: "djgd-aurora",
-      name: "电竞国度 Aurora",
-      type: 19,
-      zones: [{ name: "Aurora", type: 1, ledsCount: TOTAL }],
-      leds: [],
-      ledCount: TOTAL,
-      updateWithValue: function () {},
-    };
-    svc.addController(controller);
-    svc.announceController(controller);
+    const controller = makeController();
+    service.addController(controller);
+    if (typeof service.announceController === "function") {
+      service.announceController(controller);
+    }
     controllerRegistered = true;
-    beacon(5);
-    tcpBeacon(6);
     log("controller registered");
   } catch (error) {
     log("controller register error: " + error);
@@ -113,7 +94,6 @@ function connect() {
     socket = tcp.createSocket();
     socket.on("connection", function () {
       connected = true;
-      beacon(2);
       log("broker connected");
       registerController();
     });
@@ -125,7 +105,6 @@ function connect() {
     socket.on("error", function (error) {
       connected = false;
       socket = null;
-      beacon(3);
       log("broker error: " + error);
     });
     socket.on("message", function (data) {
@@ -136,44 +115,11 @@ function connect() {
   } catch (error) {
     connected = false;
     socket = null;
-    beacon(4);
     log("connect error: " + error);
   }
 }
 
-// Top-level probe: proves the addon module runs and whether raw TCP can reach
-// the broker, independently of the DiscoveryService lifecycle.
-try {
-  beacon(9);
-  const probe = tcp.createSocket();
-  probe.on("connection", function () {
-    beacon(10);
-    try { probe.close(); } catch (error) { /* ignore */ }
-  });
-  probe.on("error", function () {
-    beacon(11);
-  });
-  probe.connect("127.0.0.1", BROKER_PORT);
-} catch (error) {
-  beacon(12);
-}
-
-// Second top-level TCP probe to a plain listener, so a connection is visible
-// even if the broker closes immediately.
-try {
-  const plain = tcp.createSocket();
-  plain.on("connection", function () {
-    try { plain.send([0x44, 0x09]); } catch (error) { /* ignore */ }
-    try { plain.close(); } catch (error) { /* ignore */ }
-  });
-  plain.on("error", function () { /* ignore */ });
-  plain.connect("127.0.0.1", 17890);
-} catch (error) {
-  // ignore
-}
-
 export function DiscoveryService() {
-  serviceRef = this;
   this.IconUrl = "";
   this.status = "电竞国度 Aurora";
   this.availableDevices = [];
@@ -188,7 +134,6 @@ export function DiscoveryService() {
   this.controllersDirty = true;
   this.pendingControllerRemovals = [];
   this.Initialize = function () {
-    beacon(1);
     log("service init");
     connect();
   };
@@ -217,11 +162,6 @@ export function Initialize() {
 }
 
 export function Render() {
-  const nowBeacon = Date.now();
-  if (nowBeacon - lastRenderBeacon >= 1000) {
-    lastRenderBeacon = nowBeacon;
-    tcpBeacon(7);
-  }
   connect();
   if (!connected || !socket) return;
 
