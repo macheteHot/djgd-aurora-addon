@@ -93,14 +93,20 @@ function registerController() {
   }
 }
 
-function onServiceMessage(data) {
-  if (!data || data.length < 1) return;
-  if (data[0] !== 0x90 || data.length < 15) return;
-  const next = [];
-  for (let c = 0; c < CHANNELS; c++) {
-    next.push(clampLeds(data[1 + c * 2] | (data[2 + c * 2] << 8)));
+function parseMessage(value) {
+  try {
+    const text = typeof value === "string" ? value : (value && value.response);
+    if (typeof text !== "string") return null;
+    return JSON.parse(text);
+  } catch (error) {
+    return null;
   }
-  layout = next;
+}
+
+function onServiceMessage(value) {
+  const msg = parseMessage(value);
+  if (!msg || !Array.isArray(msg.leds) || msg.leds.length !== CHANNELS) return;
+  layout = msg.leds.map(clampLeds);
   layoutReady = true;
   log("layout from host: " + layout.join(","));
   registerController();
@@ -181,19 +187,18 @@ function zonesFromController() {
 }
 
 let lastTachLog = 0;
-function onIoMessage(data) {
-  if (!data || data.length < 3 || data[0] !== 0x84) return;
+function onIoMessage(value) {
+  const msg = parseMessage(value);
+  if (!msg || typeof msg.present !== "number" || !Array.isArray(msg.hz)) return;
   const now = Date.now();
   if (now - lastTachLog >= 1000) {
     lastTachLog = now;
-    log("tach reply: " + data.join(","));
+    log("tach: present=" + msg.present + " hz=" + msg.hz.join(","));
   }
-  const present = data[2];
+  const present = msg.present;
   for (let f = 0; f < CHANNELS; f++) {
     if ((present & (1 << f)) === 0) continue;
-    const at = 3 + f * 2;
-    if (at + 1 >= data.length) break;
-    const hz = data[at] | (data[at + 1] << 8);
+    const hz = Number(msg.hz[f]) || 0;
     try {
       device.setRPM(FAN_NAMES[f], hz * 30);
     } catch (error) {
