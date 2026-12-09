@@ -13,6 +13,7 @@ const MAX_LEDS = 256;
 const DEFAULT_LEDS = 60;
 const HOST = "127.0.0.1";
 const PORT = 17780;
+const LOCAL_PORT = 17781;
 
 const NAMES = [];
 for (let c = 1; c <= CHANNELS; c++) NAMES.push(`Channel ${c}`);
@@ -21,18 +22,35 @@ for (let f = 1; f <= CHANNELS; f++) FAN_NAMES.push(`Fan${f}`);
 
 let layout = [60, 60, 60, 60, 60, 60, 60];
 let layoutReady = false;
-let serviceSocket = null;
-let io = null;
+let socket = null;
 let registered = false;
-let startedAt = Date.now();
 let lastQuery = 0;
 let frames = 0;
 let tachTick = 0;
 let lastLog = 0;
+let lastTachLog = 0;
+let lastRpmLog = 0;
+let seenMessages = 0;
+
+function asciiBytes(text) {
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    out.push(code < 128 && code > 0 ? code : 63);
+  }
+  return out;
+}
 
 function log(message) {
   try {
-    if (typeof service !== "undefined" && service.log) service.log(message);
+    if (typeof device !== "undefined" && device && device.log) {
+      device.log(message);
+    }
+  } catch (error) {
+    // ignore
+  }
+  try {
+    if (socket) socket.send([0x06].concat(asciiBytes(message)));
   } catch (error) {
     // ignore
   }
@@ -95,7 +113,12 @@ function registerController() {
 
 function parseMessage(value) {
   try {
-    const text = typeof value === "string" ? value : (value && value.response);
+    let text = null;
+    if (typeof value === "string") text = value;
+    else if (value && typeof value.response === "string") text = value.response;
+    else if (value && typeof value.toString === "function" && value.toString !== Object.prototype.toString) {
+      text = value.toString();
+    }
     if (typeof text !== "string") return null;
     return JSON.parse(text);
   } catch (error) {
@@ -103,42 +126,100 @@ function parseMessage(value) {
   }
 }
 
-function onServiceMessage(value) {
+function onMessage(value) {
+  seenMessages++;
+  if (seenMessages === 1) {
+    let shape = "?";
+    try {
+      shape = typeof value + " keys=" + (value && typeof value === "object" ? Object.keys(value).join("|") : "");
+    } catch (error) {
+      shape = "?";
+    }
+    log("first message shape: " + shape);
+  }
   const msg = parseMessage(value);
-  if (!msg || !Array.isArray(msg.leds) || msg.leds.length !== CHANNELS) return;
-  layout = msg.leds.map(clampLeds);
-  layoutReady = true;
-  log("layout from host: " + layout.join(","));
-  registerController();
+  if (!msg) {
+    if (seenMessages <= 3) {
+      let preview = "?";
+      try {
+        preview = String(value && typeof value === "object" ? value.response : value).slice(0, 80);
+      } catch (error) {
+        preview = "?";
+      }
+      log("unparsed message: " + preview);
+    }
+    return;
+  }
+  if (Array.isArray(msg.leds) && msg.leds.length === CHANNELS) {
+    layout = msg.leds.map(clampLeds);
+    layoutReady = true;
+    log("layout from host: " + layout.join(","));
+    registerController();
+  }
+  if (typeof msg.present === "number" && Array.isArray(msg.hz)) {
+    applyTach(msg);
+  }
 }
 
-function ensureServiceSocket() {
-  if (serviceSocket) return true;
+function applyTach(msg) {
+  const now = Date.now();
+  if (now - lastTachLog >= 1000) {
+    lastTachLog = now;
+    log("tach: present=" + msg.present + " hz=" + msg.hz.join(","));
+  }
+  for (let f = 0; f < CHANNELS; f++) {
+    if ((msg.present & (1 << f)) === 0) continue;
+    const hz = Number(msg.hz[f]) || 0;
+    const rpm = hz * 30;
+    try {
+      device.setRPM(FAN_NAMES[f], rpm);
+    } catch (error) {
+      if (now - lastRpmLog >= 2000) {
+        lastRpmLog = now;
+        log("setRPM error: " + error);
+      }
+    }
+  }
+}
+
+function ensureSocket() {
+  if (socket) return true;
   try {
-    serviceSocket = udp.createSocket();
-    serviceSocket.on("connection", function () {});
-    serviceSocket.on("error", function (error) {
-      log("service udp error: " + error);
+    socket = udp.createSocket();
+    const has = function (name) { return typeof socket[name] === "function" ? "y" : "n"; };
+    log("socket api bind=" + has("bind") + " send=" + has("send") + " connect=" + has("connect") + " on=" + has("on"));
+    socket.on("connection", function () {});
+    socket.on("error", function (error) {
+      log("udp error: " + error);
     });
-    serviceSocket.on("message", onServiceMessage);
-    serviceSocket.connect(HOST, PORT);
+    socket.on("message", onMessage);
+    try {
+      if (typeof socket.bind === "function") {
+        socket.bind(LOCAL_PORT);
+        log("bound local port " + LOCAL_PORT);
+      }
+    } catch (error) {
+      log("bind error: " + error);
+    }
+    socket.connect(HOST, PORT);
+    log("connected to " + HOST + ":" + PORT);
     return true;
   } catch (error) {
-    serviceSocket = null;
-    log("service udp connect error: " + error);
+    socket = null;
+    log("udp create error: " + error);
     return false;
   }
 }
 
-function queryLayout() {
-  if (!ensureServiceSocket()) return;
+function queryLayout(force) {
+  if (!ensureSocket()) return;
   const now = Date.now();
-  if (now - lastQuery < 500) return;
+  if (!force && now - lastQuery < 500) return;
   lastQuery = now;
   try {
-    serviceSocket.send([0x10]);
+    socket.send([0x10]);
   } catch (error) {
-    serviceSocket = null;
+    socket = null;
   }
 }
 
@@ -158,11 +239,11 @@ export function DiscoveryService() {
   this.pendingControllerRemovals = [];
   this.Initialize = function () {
     log("service init");
-    queryLayout();
+    queryLayout(true);
     registerController();
   };
   this.Update = function () {
-    if (!layoutReady) queryLayout();
+    if (!layoutReady) queryLayout(false);
     if (!registered) registerController();
   };
 }
@@ -184,45 +265,6 @@ function zonesFromController() {
     // ignore
   }
   return defaultZones();
-}
-
-let lastTachLog = 0;
-function onIoMessage(value) {
-  const msg = parseMessage(value);
-  if (!msg || typeof msg.present !== "number" || !Array.isArray(msg.hz)) return;
-  const now = Date.now();
-  if (now - lastTachLog >= 1000) {
-    lastTachLog = now;
-    log("tach: present=" + msg.present + " hz=" + msg.hz.join(","));
-  }
-  const present = msg.present;
-  for (let f = 0; f < CHANNELS; f++) {
-    if ((present & (1 << f)) === 0) continue;
-    const hz = Number(msg.hz[f]) || 0;
-    try {
-      device.setRPM(FAN_NAMES[f], hz * 30);
-    } catch (error) {
-      // ignore
-    }
-  }
-}
-
-function ensureIo() {
-  if (io) return true;
-  try {
-    io = udp.createSocket();
-    io.on("connection", function () {});
-    io.on("error", function (error) {
-      log("io udp error: " + error);
-    });
-    io.on("message", onIoMessage);
-    io.connect(HOST, PORT);
-    return true;
-  } catch (error) {
-    io = null;
-    log("io udp connect error: " + error);
-    return false;
-  }
 }
 
 function channelLeds(channel) {
@@ -260,16 +302,20 @@ export function Initialize() {
     for (let f = 0; f < CHANNELS; f++) {
       device.createFanControl(FAN_NAMES[f]);
     }
-    device.setFrameRateTarget(60);
   } catch (error) {
     log("initialize error: " + error);
   }
-  ensureIo();
+  log(
+    "api setRPM=" + (typeof device.setRPM) +
+    " getFanlevel=" + (typeof device.getFanlevel) +
+    " fanControlDisabled=" + (typeof device.fanControlDisabled)
+  );
+  ensureSocket();
   lastLog = Date.now();
 }
 
 export function Render() {
-  if (!ensureIo()) return;
+  if (!ensureSocket()) return;
 
   for (let c = 0; c < CHANNELS; c++) {
     let channel;
@@ -287,9 +333,9 @@ export function Render() {
       payload.push(colors && i < colors.length ? colors[i] & 0xff : 0);
     }
     try {
-      io.send(payload);
+      socket.send(payload);
     } catch (error) {
-      io = null;
+      socket = null;
       return;
     }
   }
@@ -305,9 +351,9 @@ export function Render() {
     duties.push(Math.max(0, Math.min(100, level)) & 0xff);
   }
   try {
-    io.send([0x02].concat(duties));
+    socket.send([0x02].concat(duties));
   } catch (error) {
-    io = null;
+    socket = null;
     return;
   }
 
@@ -315,28 +361,27 @@ export function Render() {
   if (tachTick >= 30) {
     tachTick = 0;
     try {
-      io.send([0x04]);
+      socket.send([0x04]);
     } catch (error) {
-      io = null;
+      socket = null;
     }
   }
 
   frames++;
   const now = Date.now();
   if (now - lastLog >= 2000) {
-    log(`addon: ${frames} frames/sent, connected`);
+    log(
+      "addon: " + frames + " frames, msgs=" + seenMessages +
+      " duties=" + duties.join(",")
+    );
     frames = 0;
     lastLog = now;
   }
 }
 
 export function Shutdown() {
-  if (io) {
-    try { io.close(); } catch (error) { /* ignore */ }
+  if (socket) {
+    try { socket.close(); } catch (error) { /* ignore */ }
   }
-  if (serviceSocket) {
-    try { serviceSocket.close(); } catch (error) { /* ignore */ }
-  }
-  io = null;
-  serviceSocket = null;
+  socket = null;
 }
