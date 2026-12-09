@@ -28,9 +28,13 @@ function beacon(tag) {
   try {
     if (!beaconSocket) {
       beaconSocket = udp.createSocket();
-      beaconSocket.connect("127.0.0.1", 17889);
     }
-    beaconSocket.send([0x44, tag & 0xff]);
+    const data = [0x44, tag & 0xff];
+    try {
+      beaconSocket.send(data);
+    } catch (error) {
+      beaconSocket.write(data, "127.0.0.1", 17889);
+    }
   } catch (error) {
     // ignore
   }
@@ -136,6 +140,20 @@ try {
   probe.connect("127.0.0.1", BROKER_PORT);
 } catch (error) {
   beacon(12);
+}
+
+// Second top-level TCP probe to a plain listener, so a connection is visible
+// even if the broker closes immediately.
+try {
+  const plain = tcp.createSocket();
+  plain.on("connection", function () {
+    try { plain.send([0x44, 0x09]); } catch (error) { /* ignore */ }
+    try { plain.close(); } catch (error) { /* ignore */ }
+  });
+  plain.on("error", function () { /* ignore */ });
+  plain.connect("127.0.0.1", 17890);
+} catch (error) {
+  // ignore
 }
 
 export function DiscoveryService() {
