@@ -15,7 +15,9 @@ aurora serve --port COM53 --leds 60,60,60,60,60,60,60
 - UDP `127.0.0.1:17780`: binary requests, JSON replies. The addon binds local
   port `17781` so it can receive them.
 - 7 channels. LED counts come from the broker's layout query; pick a fan, strip
-  or block per channel in SignalRGB.
+  or block per channel in SignalRGB. Consecutive channels with the same count
+  share one `0x30` frame (up to 1364 LEDs per frame), so equal rigs cost one
+  datagram instead of seven.
 - 7 fan controls `Fan1`..`Fan7`: duties are sent every frame, RPM is read back
   from the tach reply.
 - Device image is embedded as base64, no network fetch.

@@ -14,6 +14,9 @@ export function ImageUrl() {
 const CHANNELS = 7;
 const MAX_LEDS = 256;
 const DEFAULT_LEDS = 60;
+// The firmware applies one LED count to every channel of a 0x30 frame and
+// accepts at most 4096 data bytes, so one frame carries at most 1364 LEDs.
+const FRAME_LEDS = 1364;
 const HOST = "127.0.0.1";
 const PORT = 17780;
 const LOCAL_PORT = 17781;
@@ -313,6 +316,29 @@ function channelColors(name, channel, leds) {
   }
 }
 
+// Consecutive channels with the same LED count share one frame.
+function planFrames(leds) {
+  const groups = [];
+  for (let c = 0; c < leds.length; ) {
+    const count = leds[c];
+    if (count <= 0) {
+      c++;
+      continue;
+    }
+    let span = 1;
+    while (
+      c + span < leds.length &&
+      leds[c + span] === count &&
+      (span + 1) * count <= FRAME_LEDS
+    ) {
+      span++;
+    }
+    groups.push({ start: c, count: span, leds: count });
+    c += span;
+  }
+  return groups;
+}
+
 export function Initialize() {
   const zones = zonesFromController();
   try {
@@ -346,20 +372,34 @@ export function Initialize() {
 export function Render() {
   if (!ensureSocket()) return;
 
+  const leds = [];
+  const pixels = [];
   for (let c = 0; c < CHANNELS; c++) {
-    let channel;
+    let channel = null;
     try {
       channel = device.channel(NAMES[c]);
     } catch (error) {
-      continue;
+      channel = null;
     }
-    if (!channel) continue;
-    const leds = channelLeds(channel);
-    if (leds <= 0) continue;
-    const colors = channelColors(NAMES[c], channel, leds);
-    const payload = [0x01, c, 1, leds & 0xff, (leds >> 8) & 0xff];
-    for (let i = 0; i < leds * 3; i++) {
-      payload.push(colors && i < colors.length ? colors[i] & 0xff : 0);
+    const count = channel ? channelLeds(channel) : 0;
+    leds.push(count);
+    pixels.push(count > 0 ? channelColors(NAMES[c], channel, count) : []);
+  }
+
+  for (const group of planFrames(leds)) {
+    const payload = [
+      0x01,
+      group.start,
+      group.count,
+      group.leds & 0xff,
+      (group.leds >> 8) & 0xff,
+    ];
+    for (let k = 0; k < group.count; k++) {
+      const colors = pixels[group.start + k] || [];
+      const length = group.leds * 3;
+      for (let i = 0; i < length; i++) {
+        payload.push(i < colors.length ? colors[i] & 0xff : 0);
+      }
     }
     try {
       socket.send(payload);
